@@ -23,7 +23,6 @@ const clientOptions: MongoClientOptions = {
 };
 
 declare global {
-  // eslint-disable-next-line no-var
   var _vrtMongoClientPromise: Promise<MongoClient> | undefined;
 }
 

@@ -1,9 +1,13 @@
 /**
- * Seed MongoDB from the JSON files in `data/`.
+ * Seed MongoDB from the JSON files in `data/` (CLI).
  *
  * This is the one-time (and re-runnable) migration that moves the file-based
- * data store into MongoDB Atlas. It is idempotent: each collection is cleared
- * and re-inserted from the corresponding JSON file, then indexes are ensured.
+ * data store into MongoDB Atlas. It clears and re-inserts every collection,
+ * then ensures indexes.
+ *
+ * Most users on a hosted setup (e.g. Vercel) won't run this — they can use the
+ * one-time HTTP seed endpoint instead (see README). This script is for local
+ * or CI seeding where you can run a terminal.
  *
  * Usage:
  *   1. Put your Atlas connection string in `.env.local`:
@@ -16,8 +20,9 @@
  */
 import { readFile } from 'fs/promises';
 import path from 'path';
-import { getDb, closeClient } from '../lib/db/mongodb';
-import { COLLECTIONS, ensureIndexes } from '../lib/db/collections';
+import { closeClient } from '../lib/db/mongodb';
+import { COLLECTIONS } from '../lib/db/collections';
+import { seedDatabase, SeedData } from '../lib/db/seed';
 
 // Load .env.local if present so `pnpm db:seed` works without inline env vars.
 // (Node's loadEnvFile throws if the file is missing — ignore that.)
@@ -44,7 +49,7 @@ const SOURCES: SeedSource[] = [
   { collection: COLLECTIONS.lineSchedules, file: 'lineSchedules.json', key: 'lineSchedules' },
 ];
 
-async function readArray(file: string, key: string): Promise<Record<string, unknown>[]> {
+async function readArray(file: string, key: string): Promise<unknown[]> {
   const fullPath = path.join(process.cwd(), 'data', file);
   const parsed = JSON.parse(await readFile(fullPath, 'utf-8'));
   const arr = parsed[key];
@@ -62,26 +67,18 @@ async function main(): Promise<void> {
     );
   }
 
-  const db = await getDb();
-  console.log(`Seeding database "${db.databaseName}"...\n`);
-
+  const data: SeedData = {};
   for (const source of SOURCES) {
-    const docs = await readArray(source.file, source.key);
-    const col = db.collection(source.collection);
-
-    await col.deleteMany({});
-    if (docs.length > 0) {
-      await col.insertMany(docs);
-    }
-
-    const count = await col.countDocuments();
-    console.log(`  ${source.collection.padEnd(14)} ${count} document(s)`);
+    data[source.collection] = await readArray(source.file, source.key);
   }
 
-  console.log('\nEnsuring indexes...');
-  await ensureIndexes();
+  // CLI seeding is an explicit action, so force a clean re-seed.
+  const result = await seedDatabase(data, { force: true });
 
-  console.log('Done.');
+  console.log(result.message);
+  for (const [name, count] of Object.entries(result.counts)) {
+    console.log(`  ${name.padEnd(14)} ${count} document(s)`);
+  }
 }
 
 main()

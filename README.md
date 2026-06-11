@@ -42,25 +42,40 @@ Set these environment variables (locally in `.env.local`, on Vercel under
 |---------------|----------|----------------------------------------------------------|
 | `MONGODB_URI` | yes      | Atlas connection string (`mongodb+srv://...`).           |
 | `MONGODB_DB`  | no       | Database name within the cluster (defaults to `vrt`).    |
+| `SEED_SECRET` | seeding  | Shared secret for the one-time seed endpoint (see below).|
 
 ### Seeding / migrating from JSON
 
-The `data/*.json` files are kept as the seed source. To load (or reload) them
-into MongoDB:
+The `data/*.json` files are kept as the seed source. There are two ways to load
+them into MongoDB — both clear each collection, insert the JSON contents, and
+ensure indexes. Seeding only runs if the database is empty unless you force it.
+
+**Option 1 — HTTP endpoint (no terminal needed; ideal for Vercel).**
+Set `SEED_SECRET` (plus `MONGODB_URI`) in the project's environment variables,
+deploy, then hit the endpoint once from a browser:
+
+```
+https://<your-app>.vercel.app/api/admin/seed?secret=<SEED_SECRET>
+```
+
+It seeds only when the database is empty. To clear and re-seed an existing
+database, add `&force=1`. You can remove `SEED_SECRET` afterwards. The seed data
+is imported into the deployment bundle, so the endpoint needs no file access.
+
+**Option 2 — CLI (local / CI).**
 
 ```bash
 pnpm db:seed
 ```
 
-This clears each collection, inserts the JSON contents, and ensures indexes.
-It is idempotent and safe to re-run. The script reads `MONGODB_URI` from
-`.env.local` (or the ambient environment).
+Reads `MONGODB_URI` from `.env.local` (or the ambient environment) and always
+performs a clean re-seed.
 
-> **Deploying to Vercel:** add `MONGODB_URI` (and optionally `MONGODB_DB`) to
-> the project's environment variables, then run `pnpm db:seed` once from your
-> machine (pointed at the same cluster) to populate the database. All routes
-> are dynamically rendered, so edits made through the admin UI are reflected
-> immediately without a redeploy.
+> **Deploying to Vercel:** add `MONGODB_URI`, `MONGODB_DB` (optional) and
+> `SEED_SECRET` under **Project → Settings → Environment Variables**, deploy,
+> then trigger the seed endpoint once (Option 1). All routes are dynamically
+> rendered, so edits made through the admin UI appear immediately without a
+> redeploy.
 
 ---
 
