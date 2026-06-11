@@ -6,6 +6,7 @@ import {
   AnyBulkWriteOperation,
 } from 'mongodb';
 import { getDb } from './mongodb';
+import { ensureIndexesOnce } from './indexes';
 
 /**
  * A thin, type-safe wrapper around a MongoDB collection for documents that use
@@ -30,6 +31,8 @@ export class Repository<T extends Entity> {
 
   /** Direct access to the typed collection for advanced queries. */
   async collection(): Promise<Collection<T>> {
+    // Make sure indexes exist before the first query on this process.
+    await ensureIndexesOnce();
     const db = await getDb();
     return db.collection<T>(this.collectionName);
   }

@@ -214,7 +214,7 @@ interface Variant {
 
 | File                                      | Purpose                                        |
 |-------------------------------------------|------------------------------------------------|
-| `data/routes.json`                        | Route corridors data store                     |
+| `routes` collection (MongoDB)             | Route corridors data store                     |
 | `lib/data/routes.ts`                      | CRUD operations for routes                     |
 | `app/api/admin/routes/route.ts`           | GET all / POST new route                       |
 | `app/api/admin/routes/[id]/route.ts`      | GET / PUT / DELETE single route                |
@@ -244,7 +244,7 @@ interface Variant {
 ### Phase 1: Data Layer
 1. Add types to `types/index.ts`
 2. Update Variant type with `routeRefs: VariantRouteRef[]` and `outOfSync?: boolean`
-3. Create `data/routes.json` with `{ "routes": [] }`
+3. The `routes` collection is created automatically on first use (see `lib/db`)
 4. Create `lib/data/routes.ts` with CRUD functions
 5. Add endpoint sync logic for shared first/last stations across paths
 
