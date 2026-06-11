@@ -18,6 +18,13 @@ export const metadata: Metadata = {
   description: "Fictional train line management system",
 };
 
+// Data lives in MongoDB and is edited live through the admin UI, so every
+// route reads fresh from the database on each request rather than being
+// prerendered with a baked-in snapshot at build time. This segment config
+// cascades to all nested routes and also keeps `next build` from connecting
+// to the database during static generation.
+export const dynamic = "force-dynamic";
+
 export default function RootLayout({
   children,
 }: Readonly<{

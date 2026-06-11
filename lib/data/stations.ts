@@ -1,59 +1,41 @@
-import { promises as fs } from 'fs';
-import path from 'path';
-import { Station, Platform } from '@/types';
+import { Station } from '@/types';
+import { Filter } from 'mongodb';
 import { generateId } from './helpers';
 import { getVariantsByStation, updateMultipleVariantPlatforms } from './variants';
 import { getPlatformCodes } from '../platforms/helpers';
+import { stationsRepo } from '@/lib/db/collections';
 
-const dataPath = path.join(process.cwd(), 'data', 'stations.json');
-
-interface StationsData {
-  stations: Station[];
-}
-
-async function readStationsFile(): Promise<StationsData> {
-  const data = await fs.readFile(dataPath, 'utf-8');
-  return JSON.parse(data);
-}
-
-async function writeStationsFile(data: StationsData): Promise<void> {
-  await fs.writeFile(dataPath, JSON.stringify(data, null, 2), 'utf-8');
+// Locale-aware name sort, kept in JS to preserve exact ordering semantics.
+function byName(a: Station, b: Station): number {
+  return a.name.localeCompare(b.name);
 }
 
 export async function getStations(): Promise<Station[]> {
-  const parsed = await readStationsFile();
-  return parsed.stations.sort((a, b) => a.name.localeCompare(b.name));
+  const stations = await stationsRepo.findAll();
+  return stations.sort(byName);
 }
 
 export async function getStation(id: string): Promise<Station | undefined> {
-  const stations = await getStations();
-  return stations.find((s) => s.id === id);
+  return stationsRepo.findById(id);
 }
 
 export async function getStationByCode(code: string): Promise<Station | undefined> {
-  const stations = await getStations();
-  return stations.find((s) => s.code === code);
+  return stationsRepo.findOne({ code } as Filter<Station>);
 }
 
 export async function createStation(data: Omit<Station, 'id'>): Promise<Station> {
-  const file = await readStationsFile();
-  const station: Station = {
-    id: generateId(),
-    ...data,
-  };
-  file.stations.push(station);
-  await writeStationsFile(file);
-  return station;
+  const station: Station = { id: generateId(), ...data };
+  return stationsRepo.insertOne(station);
 }
 
-export async function updateStation(id: string, updates: Partial<Omit<Station, 'id'>>): Promise<Station> {
-  const file = await readStationsFile();
-  const index = file.stations.findIndex((s) => s.id === id);
-  if (index === -1) {
+export async function updateStation(
+  id: string,
+  updates: Partial<Omit<Station, 'id'>>
+): Promise<Station> {
+  const oldStation = await stationsRepo.findById(id);
+  if (!oldStation) {
     throw new Error(`Station with id ${id} not found`);
   }
-
-  const oldStation = file.stations[index];
 
   // Handle platform deletion cascade - clear assignments for removed platforms
   if (updates.platforms && Array.isArray(updates.platforms)) {
@@ -87,30 +69,29 @@ export async function updateStation(id: string, updates: Partial<Omit<Station, '
     }
   }
 
-  file.stations[index] = { ...oldStation, ...updates };
-  await writeStationsFile(file);
-  return file.stations[index];
+  const updated = await stationsRepo.updateById(id, updates);
+  if (!updated) {
+    throw new Error(`Station with id ${id} not found`);
+  }
+  return updated;
 }
 
 export async function deleteStation(id: string): Promise<void> {
-  const file = await readStationsFile();
-  const index = file.stations.findIndex((s) => s.id === id);
-  if (index === -1) {
+  const deleted = await stationsRepo.deleteById(id);
+  if (!deleted) {
     throw new Error(`Station with id ${id} not found`);
   }
-  file.stations.splice(index, 1);
-  await writeStationsFile(file);
 }
 
 // Virtual station functions
 export async function getVirtualStations(): Promise<Station[]> {
-  const stations = await getStations();
-  return stations.filter((s) => s.isVirtual === true);
+  const stations = await stationsRepo.find({ isVirtual: true } as Filter<Station>);
+  return stations.sort(byName);
 }
 
 export async function getPhysicalStations(): Promise<Station[]> {
-  const stations = await getStations();
-  return stations.filter((s) => !s.isVirtual);
+  const stations = await stationsRepo.find({ isVirtual: { $ne: true } } as Filter<Station>);
+  return stations.sort(byName);
 }
 
 export async function getMemberStations(virtualStationId: string): Promise<Station[]> {
@@ -119,10 +100,13 @@ export async function getMemberStations(virtualStationId: string): Promise<Stati
     return [];
   }
 
-  const allStations = await getStations();
-  const stationMap = new Map(allStations.map((s) => [s.id, s]));
+  const members = await stationsRepo.find({
+    id: { $in: virtualStation.memberStationIds },
+  } as Filter<Station>);
+  const memberMap = new Map(members.map((s) => [s.id, s]));
 
+  // Preserve the order declared in memberStationIds.
   return virtualStation.memberStationIds
-    .map((id) => stationMap.get(id))
+    .map((id) => memberMap.get(id))
     .filter((s): s is Station => s !== undefined);
 }

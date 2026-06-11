@@ -1,131 +1,88 @@
-import { promises as fs } from 'fs';
-import path from 'path';
 import { OperatingPattern, LineSchedule } from '@/types';
+import { Filter } from 'mongodb';
 import { generateId } from './helpers';
-
-const dataPath = path.join(process.cwd(), 'data', 'lineSchedules.json');
-
-interface LineSchedulesData {
-  patterns: OperatingPattern[];
-  lineSchedules: LineSchedule[];
-}
-
-async function readDataFile(): Promise<LineSchedulesData> {
-  const data = await fs.readFile(dataPath, 'utf-8');
-  return JSON.parse(data);
-}
-
-async function writeDataFile(data: LineSchedulesData): Promise<void> {
-  await fs.writeFile(dataPath, JSON.stringify(data, null, 2), 'utf-8');
-}
+import { patternsRepo, lineSchedulesRepo } from '@/lib/db/collections';
 
 // Pattern CRUD operations
 export async function getPatterns(): Promise<OperatingPattern[]> {
-  const data = await readDataFile();
-  return data.patterns;
+  return patternsRepo.findAll();
 }
 
 export async function getPattern(id: string): Promise<OperatingPattern | undefined> {
-  const patterns = await getPatterns();
-  return patterns.find((p) => p.id === id);
+  return patternsRepo.findById(id);
 }
 
 export async function createPattern(patternData: Omit<OperatingPattern, 'id'>): Promise<OperatingPattern> {
-  const data = await readDataFile();
-  const pattern: OperatingPattern = {
-    id: generateId(),
-    ...patternData,
-  };
-  data.patterns.push(pattern);
-  await writeDataFile(data);
-  return pattern;
+  const pattern: OperatingPattern = { id: generateId(), ...patternData };
+  return patternsRepo.insertOne(pattern);
 }
 
 export async function updatePattern(
   id: string,
   updates: Partial<Omit<OperatingPattern, 'id'>>
 ): Promise<OperatingPattern> {
-  const data = await readDataFile();
-  const index = data.patterns.findIndex((p) => p.id === id);
-  if (index === -1) {
+  const updated = await patternsRepo.updateById(id, updates);
+  if (!updated) {
     throw new Error(`Pattern with id ${id} not found`);
   }
-  data.patterns[index] = { ...data.patterns[index], ...updates };
-  await writeDataFile(data);
-  return data.patterns[index];
+  return updated;
 }
 
 export async function deletePattern(id: string): Promise<void> {
-  const data = await readDataFile();
-  const index = data.patterns.findIndex((p) => p.id === id);
-  if (index === -1) {
+  const pattern = await patternsRepo.findById(id);
+  if (!pattern) {
     throw new Error(`Pattern with id ${id} not found`);
   }
   // Check if any line schedules use this pattern
-  const usedBy = data.lineSchedules.filter((ls) => ls.patternId === id);
-  if (usedBy.length > 0) {
-    throw new Error(`Pattern is used by ${usedBy.length} line schedule(s)`);
+  const usedBy = await lineSchedulesRepo.count({ patternId: id } as Filter<LineSchedule>);
+  if (usedBy > 0) {
+    throw new Error(`Pattern is used by ${usedBy} line schedule(s)`);
   }
-  data.patterns.splice(index, 1);
-  await writeDataFile(data);
+  await patternsRepo.deleteById(id);
 }
 
 // Line Schedule CRUD operations
 export async function getLineSchedules(): Promise<LineSchedule[]> {
-  const data = await readDataFile();
-  return data.lineSchedules;
+  return lineSchedulesRepo.findAll();
 }
 
 export async function getLineSchedule(id: string): Promise<LineSchedule | undefined> {
-  const schedules = await getLineSchedules();
-  return schedules.find((s) => s.id === id);
+  return lineSchedulesRepo.findById(id);
 }
 
 export async function getLineScheduleByLine(lineId: string): Promise<LineSchedule | undefined> {
-  const schedules = await getLineSchedules();
-  return schedules.find((s) => s.lineId === lineId);
+  return lineSchedulesRepo.findOne({ lineId } as Filter<LineSchedule>);
 }
 
 export async function createLineSchedule(scheduleData: Omit<LineSchedule, 'id'>): Promise<LineSchedule> {
-  const data = await readDataFile();
-
   // Check if a schedule already exists for this line
-  const existing = data.lineSchedules.find((s) => s.lineId === scheduleData.lineId);
+  const existing = await lineSchedulesRepo.findOne({
+    lineId: scheduleData.lineId,
+  } as Filter<LineSchedule>);
   if (existing) {
     throw new Error(`A schedule already exists for line ${scheduleData.lineId}`);
   }
 
-  const schedule: LineSchedule = {
-    id: generateId(),
-    ...scheduleData,
-  };
-  data.lineSchedules.push(schedule);
-  await writeDataFile(data);
-  return schedule;
+  const schedule: LineSchedule = { id: generateId(), ...scheduleData };
+  return lineSchedulesRepo.insertOne(schedule);
 }
 
 export async function updateLineSchedule(
   id: string,
   updates: Partial<Omit<LineSchedule, 'id'>>
 ): Promise<LineSchedule> {
-  const data = await readDataFile();
-  const index = data.lineSchedules.findIndex((s) => s.id === id);
-  if (index === -1) {
+  const updated = await lineSchedulesRepo.updateById(id, updates);
+  if (!updated) {
     throw new Error(`Line schedule with id ${id} not found`);
   }
-  data.lineSchedules[index] = { ...data.lineSchedules[index], ...updates };
-  await writeDataFile(data);
-  return data.lineSchedules[index];
+  return updated;
 }
 
 export async function deleteLineSchedule(id: string): Promise<void> {
-  const data = await readDataFile();
-  const index = data.lineSchedules.findIndex((s) => s.id === id);
-  if (index === -1) {
+  const deleted = await lineSchedulesRepo.deleteById(id);
+  if (!deleted) {
     throw new Error(`Line schedule with id ${id} not found`);
   }
-  data.lineSchedules.splice(index, 1);
-  await writeDataFile(data);
 }
 
 // Utility function to get schedule with pattern resolved

@@ -1,69 +1,42 @@
-import { promises as fs } from 'fs';
-import path from 'path';
 import { Line } from '@/types';
+import { Filter } from 'mongodb';
 import { generateId } from './helpers';
 import { deleteVariantsByLine } from './variants';
 import { deleteTimetablesByVariant } from './timetables';
-
-const dataPath = path.join(process.cwd(), 'data', 'lines.json');
-
-interface LinesData {
-  lines: Line[];
-}
-
-async function readLinesFile(): Promise<LinesData> {
-  const data = await fs.readFile(dataPath, 'utf-8');
-  return JSON.parse(data);
-}
-
-async function writeLinesFile(data: LinesData): Promise<void> {
-  await fs.writeFile(dataPath, JSON.stringify(data, null, 2), 'utf-8');
-}
+import { linesRepo } from '@/lib/db/collections';
 
 export async function getLines(): Promise<Line[]> {
-  const parsed = await readLinesFile();
+  const lines = await linesRepo.findAll();
   // Sort by name with natural ordering (Ex1 before Ex11)
-  return parsed.lines.sort((a, b) =>
+  return lines.sort((a, b) =>
     a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
   );
 }
 
 export async function getLine(id: string): Promise<Line | undefined> {
-  const lines = await getLines();
-  return lines.find((l) => l.id === id);
+  return linesRepo.findById(id);
 }
 
 export async function getLineByIdentifier(identifier: string): Promise<Line | undefined> {
-  const lines = await getLines();
-  return lines.find((l) => l.identifier === identifier);
+  return linesRepo.findOne({ identifier } as Filter<Line>);
 }
 
 export async function createLine(data: Omit<Line, 'id'>): Promise<Line> {
-  const file = await readLinesFile();
-  const line: Line = {
-    id: generateId(),
-    ...data,
-  };
-  file.lines.push(line);
-  await writeLinesFile(file);
-  return line;
+  const line: Line = { id: generateId(), ...data };
+  return linesRepo.insertOne(line);
 }
 
 export async function updateLine(id: string, updates: Partial<Omit<Line, 'id'>>): Promise<Line> {
-  const file = await readLinesFile();
-  const index = file.lines.findIndex((l) => l.id === id);
-  if (index === -1) {
+  const updated = await linesRepo.updateById(id, updates);
+  if (!updated) {
     throw new Error(`Line with id ${id} not found`);
   }
-  file.lines[index] = { ...file.lines[index], ...updates };
-  await writeLinesFile(file);
-  return file.lines[index];
+  return updated;
 }
 
 export async function deleteLine(id: string): Promise<void> {
-  const file = await readLinesFile();
-  const index = file.lines.findIndex((l) => l.id === id);
-  if (index === -1) {
+  const line = await linesRepo.findById(id);
+  if (!line) {
     throw new Error(`Line with id ${id} not found`);
   }
 
@@ -73,6 +46,5 @@ export async function deleteLine(id: string): Promise<void> {
     await deleteTimetablesByVariant(variantId);
   }
 
-  file.lines.splice(index, 1);
-  await writeLinesFile(file);
+  await linesRepo.deleteById(id);
 }

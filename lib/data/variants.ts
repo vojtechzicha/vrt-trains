@@ -1,84 +1,53 @@
-import { promises as fs } from 'fs';
-import path from 'path';
 import { Variant } from '@/types';
+import { AnyBulkWriteOperation, Filter } from 'mongodb';
 import { generateId } from './helpers';
-
-const dataPath = path.join(process.cwd(), 'data', 'variants.json');
-
-interface VariantsData {
-  variants: Variant[];
-}
-
-async function readVariantsFile(): Promise<VariantsData> {
-  const data = await fs.readFile(dataPath, 'utf-8');
-  return JSON.parse(data);
-}
-
-async function writeVariantsFile(data: VariantsData): Promise<void> {
-  await fs.writeFile(dataPath, JSON.stringify(data, null, 2), 'utf-8');
-}
+import { variantsRepo } from '@/lib/db/collections';
 
 export async function getVariants(): Promise<Variant[]> {
-  const parsed = await readVariantsFile();
-  return parsed.variants;
+  return variantsRepo.findAll();
 }
 
 export async function getVariant(id: string): Promise<Variant | undefined> {
-  const variants = await getVariants();
-  return variants.find((v) => v.id === id);
+  return variantsRepo.findById(id);
 }
 
 export async function getVariantsByLine(lineId: string): Promise<Variant[]> {
-  const variants = await getVariants();
-  return variants.filter((v) => v.lineId === lineId);
+  return variantsRepo.find({ lineId } as Filter<Variant>);
 }
 
 export async function getVariantsByStation(stationId: string): Promise<Variant[]> {
-  const variants = await getVariants();
-  return variants.filter((v) =>
-    v.stations.some((s) => s.stationId === stationId)
-  );
+  return variantsRepo.find({ 'stations.stationId': stationId } as Filter<Variant>);
 }
 
 export async function createVariant(data: Omit<Variant, 'id'>): Promise<Variant> {
-  const file = await readVariantsFile();
-  const variant: Variant = {
-    id: generateId(),
-    ...data,
-  };
-  file.variants.push(variant);
-  await writeVariantsFile(file);
-  return variant;
+  const variant: Variant = { id: generateId(), ...data };
+  return variantsRepo.insertOne(variant);
 }
 
-export async function updateVariant(id: string, updates: Partial<Omit<Variant, 'id'>>): Promise<Variant> {
-  const file = await readVariantsFile();
-  const index = file.variants.findIndex((v) => v.id === id);
-  if (index === -1) {
+export async function updateVariant(
+  id: string,
+  updates: Partial<Omit<Variant, 'id'>>
+): Promise<Variant> {
+  const updated = await variantsRepo.updateById(id, updates);
+  if (!updated) {
     throw new Error(`Variant with id ${id} not found`);
   }
-  file.variants[index] = { ...file.variants[index], ...updates };
-  await writeVariantsFile(file);
-  return file.variants[index];
+  return updated;
 }
 
 export async function deleteVariant(id: string): Promise<void> {
-  const file = await readVariantsFile();
-  const index = file.variants.findIndex((v) => v.id === id);
-  if (index === -1) {
+  const deleted = await variantsRepo.deleteById(id);
+  if (!deleted) {
     throw new Error(`Variant with id ${id} not found`);
   }
-  file.variants.splice(index, 1);
-  await writeVariantsFile(file);
 }
 
 export async function deleteVariantsByLine(lineId: string): Promise<string[]> {
-  const file = await readVariantsFile();
-  const deletedVariantIds = file.variants
-    .filter((v) => v.lineId === lineId)
-    .map((v) => v.id);
-  file.variants = file.variants.filter((v) => v.lineId !== lineId);
-  await writeVariantsFile(file);
+  const variants = await variantsRepo.find({ lineId } as Filter<Variant>);
+  const deletedVariantIds = variants.map((v) => v.id);
+  if (deletedVariantIds.length > 0) {
+    await variantsRepo.deleteMany({ lineId } as Filter<Variant>);
+  }
   return deletedVariantIds;
 }
 
@@ -121,13 +90,11 @@ export async function updateVariantPlatformAtStation(
   stationId: string,
   platform: string
 ): Promise<Variant> {
-  const file = await readVariantsFile();
-  const index = file.variants.findIndex((v) => v.id === variantId);
-  if (index === -1) {
+  const variant = await variantsRepo.findById(variantId);
+  if (!variant) {
     throw new Error(`Variant with id ${variantId} not found`);
   }
 
-  const variant = file.variants[index];
   const stationIndex = variant.stations.findIndex((s) => s.stationId === stationId);
   if (stationIndex === -1) {
     throw new Error(`Station ${stationId} not found in variant ${variantId}`);
@@ -138,27 +105,25 @@ export async function updateVariantPlatformAtStation(
     platform,
   };
 
-  await writeVariantsFile(file);
-  return variant;
+  const updated = await variantsRepo.updateById(variantId, { stations: variant.stations });
+  return updated ?? variant;
 }
 
 export async function updateMultipleVariantPlatforms(
   updates: { variantId: string; stationId: string; platform: string }[]
 ): Promise<void> {
-  const file = await readVariantsFile();
+  if (updates.length === 0) return;
 
-  for (const update of updates) {
-    const variant = file.variants.find((v) => v.id === update.variantId);
-    if (!variant) continue;
+  // Update the matching stop in-place via a positional array filter, so each
+  // variant is touched once without re-reading its full stop list.
+  const col = await variantsRepo.collection();
+  const ops: AnyBulkWriteOperation<Variant>[] = updates.map((update) => ({
+    updateOne: {
+      filter: { id: update.variantId } as Filter<Variant>,
+      update: { $set: { 'stations.$[stop].platform': update.platform } },
+      arrayFilters: [{ 'stop.stationId': update.stationId }],
+    },
+  }));
 
-    const stationIndex = variant.stations.findIndex((s) => s.stationId === update.stationId);
-    if (stationIndex === -1) continue;
-
-    variant.stations[stationIndex] = {
-      ...variant.stations[stationIndex],
-      platform: update.platform,
-    };
-  }
-
-  await writeVariantsFile(file);
+  await col.bulkWrite(ops);
 }

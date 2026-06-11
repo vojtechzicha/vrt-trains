@@ -5,17 +5,69 @@ A Next.js application for managing fictional train lines, viewing timetables, an
 ## Getting Started
 
 ```bash
-npm install
-npm run dev
+pnpm install
+cp .env.example .env.local   # then fill in your MongoDB Atlas connection string
+pnpm db:seed                 # load data/*.json into MongoDB (first time only)
+pnpm dev
 ```
 
 Open [http://localhost:3000](http://localhost:3000) in your browser.
 
 ---
 
-## JSON Data Structure
+## Data Storage (MongoDB)
 
-All data is stored in the `data/` folder. Edit these files directly to manage your train network.
+Data is stored in **MongoDB Atlas**, which lets the app be edited live when
+deployed to a serverless host like Vercel (where the filesystem is read-only).
+
+The data layer lives in `lib/db/`:
+
+- `lib/db/mongodb.ts` — connection management (cached across serverless
+  invocations and dev HMR).
+- `lib/db/repository.ts` — a generic, type-safe `Repository<T>` over a
+  collection of documents keyed by a string `id`.
+- `lib/db/collections.ts` — the typed repositories per entity plus index
+  definitions (`ensureIndexes`).
+
+Domain access functions in `lib/data/*` (e.g. `getStations`, `createLine`)
+keep the same signatures as before; only their implementation moved from JSON
+files to MongoDB.
+
+### Configuration
+
+Set these environment variables (locally in `.env.local`, on Vercel under
+**Project → Settings → Environment Variables**):
+
+| Variable      | Required | Description                                              |
+|---------------|----------|----------------------------------------------------------|
+| `MONGODB_URI` | yes      | Atlas connection string (`mongodb+srv://...`).           |
+| `MONGODB_DB`  | no       | Database name within the cluster (defaults to `vrt`).    |
+
+### Seeding / migrating from JSON
+
+The `data/*.json` files are kept as the seed source. To load (or reload) them
+into MongoDB:
+
+```bash
+pnpm db:seed
+```
+
+This clears each collection, inserts the JSON contents, and ensures indexes.
+It is idempotent and safe to re-run. The script reads `MONGODB_URI` from
+`.env.local` (or the ambient environment).
+
+> **Deploying to Vercel:** add `MONGODB_URI` (and optionally `MONGODB_DB`) to
+> the project's environment variables, then run `pnpm db:seed` once from your
+> machine (pointed at the same cluster) to populate the database. All routes
+> are dynamically rendered, so edits made through the admin UI are reflected
+> immediately without a redeploy.
+
+---
+
+## JSON Seed Data Structure
+
+The `data/*.json` files seed the database. Their shape mirrors the documents
+stored in each MongoDB collection.
 
 ### stations.json
 

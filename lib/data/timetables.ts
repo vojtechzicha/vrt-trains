@@ -1,67 +1,52 @@
-import { promises as fs } from 'fs';
-import path from 'path';
 import { Timetable, OperatingDay, TimetableDeparture, Variant, RouteCorridor } from '@/types';
+import { Filter } from 'mongodb';
 import { generateId, addMinutesToTime } from './helpers';
 import { calculateCoreNumber, formatTrainNumber } from '@/lib/trainNumbers';
 import { calculateVariantTimes } from '@/lib/routeTimes';
-
-const dataPath = path.join(process.cwd(), 'data', 'timetables.json');
-
-interface TimetablesData {
-  timetables: Timetable[];
-}
-
-async function readTimetablesFile(): Promise<TimetablesData> {
-  const data = await fs.readFile(dataPath, 'utf-8');
-  return JSON.parse(data);
-}
-
-async function writeTimetablesFile(data: TimetablesData): Promise<void> {
-  await fs.writeFile(dataPath, JSON.stringify(data, null, 2), 'utf-8');
-}
+import { timetablesRepo } from '@/lib/db/collections';
 
 export async function getTimetables(): Promise<Timetable[]> {
-  const parsed = await readTimetablesFile();
-  return parsed.timetables;
+  return timetablesRepo.findAll();
 }
 
 export async function getTimetable(id: string): Promise<Timetable | undefined> {
-  const timetables = await getTimetables();
-  return timetables.find((t) => t.id === id);
+  return timetablesRepo.findById(id);
 }
 
 export async function getTimetablesByVariant(variantId: string): Promise<Timetable[]> {
-  const timetables = await getTimetables();
-  return timetables.filter((t) => t.variantId === variantId);
+  return timetablesRepo.find({ variantId } as Filter<Timetable>);
 }
 
 export async function getTimetablesByVariants(variantIds: string[]): Promise<Timetable[]> {
-  const timetables = await getTimetables();
-  return timetables.filter((t) => variantIds.includes(t.variantId));
+  if (variantIds.length === 0) return [];
+  return timetablesRepo.find({ variantId: { $in: variantIds } } as Filter<Timetable>);
 }
 
-function matchesDay(operatingDays: OperatingDay[], day: OperatingDay): boolean {
-  if (operatingDays.includes(day)) return true;
-  if (operatingDays.includes('weekdays') && ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'].includes(day)) {
-    return true;
+// The meta operating-day token that also covers a concrete weekday/weekend day.
+function metaDaysFor(day: OperatingDay): OperatingDay[] {
+  const days: OperatingDay[] = [day];
+  if (['monday', 'tuesday', 'wednesday', 'thursday', 'friday'].includes(day)) {
+    days.push('weekdays');
   }
-  if (operatingDays.includes('weekends') && ['saturday', 'sunday'].includes(day)) {
-    return true;
+  if (['saturday', 'sunday'].includes(day)) {
+    days.push('weekends');
   }
-  return false;
+  return days;
 }
 
 export async function getTimetablesByDay(day: OperatingDay): Promise<Timetable[]> {
-  const timetables = await getTimetables();
-  return timetables.filter((t) => matchesDay(t.operatingDays, day));
+  // Push the day-matching logic (including weekdays/weekends meta tokens) into
+  // the query so we never load the whole collection just to filter it.
+  return timetablesRepo.find({
+    operatingDays: { $in: metaDaysFor(day) },
+  } as Filter<Timetable>);
 }
 
 /**
  * Get all train numbers currently in use
  */
 export async function getAllTrainNumbers(): Promise<string[]> {
-  const timetables = await getTimetables();
-  return timetables.map((t) => t.trainNumber);
+  return timetablesRepo.distinct('trainNumber');
 }
 
 /**
@@ -70,46 +55,44 @@ export async function getAllTrainNumbers(): Promise<string[]> {
  * @param excludeId - Optional timetable ID to exclude (for edit operations)
  */
 export async function isTrainNumberUnique(trainNumber: string, excludeId?: string): Promise<boolean> {
-  const timetables = await getTimetables();
-  return !timetables.some((t) => t.trainNumber === trainNumber && t.id !== excludeId);
+  const filter = excludeId
+    ? ({ trainNumber, id: { $ne: excludeId } } as Filter<Timetable>)
+    : ({ trainNumber } as Filter<Timetable>);
+  const count = await timetablesRepo.count(filter);
+  return count === 0;
 }
 
 export async function createTimetable(data: Omit<Timetable, 'id'>): Promise<Timetable> {
-  const file = await readTimetablesFile();
-  const timetable: Timetable = {
-    id: generateId(),
-    ...data,
-  };
-  file.timetables.push(timetable);
-  await writeTimetablesFile(file);
-  return timetable;
+  const timetable: Timetable = { id: generateId(), ...data };
+  return timetablesRepo.insertOne(timetable);
+}
+
+/**
+ * Insert pre-built timetables (each already carrying an `id`) in one batch.
+ * Used by the schedule generator.
+ */
+export async function insertTimetables(timetables: Timetable[]): Promise<number> {
+  await timetablesRepo.insertMany(timetables);
+  return timetables.length;
 }
 
 export async function updateTimetable(id: string, updates: Partial<Omit<Timetable, 'id'>>): Promise<Timetable> {
-  const file = await readTimetablesFile();
-  const index = file.timetables.findIndex((t) => t.id === id);
-  if (index === -1) {
+  const updated = await timetablesRepo.updateById(id, updates);
+  if (!updated) {
     throw new Error(`Timetable with id ${id} not found`);
   }
-  file.timetables[index] = { ...file.timetables[index], ...updates };
-  await writeTimetablesFile(file);
-  return file.timetables[index];
+  return updated;
 }
 
 export async function deleteTimetable(id: string): Promise<void> {
-  const file = await readTimetablesFile();
-  const index = file.timetables.findIndex((t) => t.id === id);
-  if (index === -1) {
+  const deleted = await timetablesRepo.deleteById(id);
+  if (!deleted) {
     throw new Error(`Timetable with id ${id} not found`);
   }
-  file.timetables.splice(index, 1);
-  await writeTimetablesFile(file);
 }
 
 export async function deleteTimetablesByVariant(variantId: string): Promise<void> {
-  const file = await readTimetablesFile();
-  file.timetables = file.timetables.filter((t) => t.variantId !== variantId);
-  await writeTimetablesFile(file);
+  await timetablesRepo.deleteMany({ variantId } as Filter<Timetable>);
 }
 
 interface GenerateTimetablesParams {
@@ -210,9 +193,7 @@ export async function generateTimetables(params: GenerateTimetablesParams): Prom
   }
 
   // Save all generated timetables
-  const file = await readTimetablesFile();
-  file.timetables.push(...generatedTimetables);
-  await writeTimetablesFile(file);
+  await timetablesRepo.insertMany(generatedTimetables);
 
   return generatedTimetables;
 }
@@ -227,29 +208,26 @@ export async function bulkOffsetTimetables(
   variantIds: string[],
   offsetMinutes: number
 ): Promise<number> {
-  const file = await readTimetablesFile();
-  const variantIdSet = new Set(variantIds);
-  let updatedCount = 0;
+  if (variantIds.length === 0) return 0;
 
-  file.timetables = file.timetables.map((timetable) => {
-    if (!variantIdSet.has(timetable.variantId)) {
-      return timetable;
-    }
+  // Times are "HH:MM" strings, so the offset must be computed in JS rather than
+  // by the database. Fetch only the affected timetables, recompute, write back
+  // in a single bulk operation.
+  const affected = await timetablesRepo.find({
+    variantId: { $in: variantIds },
+  } as Filter<Timetable>);
 
-    // Offset all departure/arrival times
-    const updatedDepartures = timetable.departures.map((dep) => ({
-      stationId: dep.stationId,
-      arrival: dep.arrival ? addMinutesToTime(dep.arrival, offsetMinutes) : null,
-      departure: dep.departure ? addMinutesToTime(dep.departure, offsetMinutes) : null,
-    }));
+  const updates = affected.map((timetable) => ({
+    id: timetable.id,
+    set: {
+      departures: timetable.departures.map((dep) => ({
+        stationId: dep.stationId,
+        arrival: dep.arrival ? addMinutesToTime(dep.arrival, offsetMinutes) : null,
+        departure: dep.departure ? addMinutesToTime(dep.departure, offsetMinutes) : null,
+      })),
+    } as Partial<Timetable>,
+  }));
 
-    updatedCount++;
-    return {
-      ...timetable,
-      departures: updatedDepartures,
-    };
-  });
-
-  await writeTimetablesFile(file);
-  return updatedCount;
+  await timetablesRepo.bulkSet(updates);
+  return updates.length;
 }

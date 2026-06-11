@@ -2,10 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getLineSchedule, getPattern } from '@/lib/data/lineSchedules';
 import { getVariant, getVariantsByLine } from '@/lib/data/variants';
 import { getRoutes } from '@/lib/data/routes';
-import { getTimetables, deleteTimetablesByVariant, getAllTrainNumbers } from '@/lib/data/timetables';
+import { deleteTimetablesByVariant, getAllTrainNumbers, insertTimetables } from '@/lib/data/timetables';
 import { generateTimetables } from '@/lib/schedule/patternGenerator';
-import { promises as fs } from 'fs';
-import path from 'path';
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -95,10 +93,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     );
 
     // Save generated timetables
-    const dataPath = path.join(process.cwd(), 'data', 'timetables.json');
-    const data = JSON.parse(await fs.readFile(dataPath, 'utf-8'));
-    data.timetables.push(...outboundTimetables, ...inboundTimetables);
-    await fs.writeFile(dataPath, JSON.stringify(data, null, 2), 'utf-8');
+    await insertTimetables([...outboundTimetables, ...inboundTimetables]);
 
     return NextResponse.json({
       success: true,

@@ -1,54 +1,28 @@
-import { promises as fs } from 'fs';
-import path from 'path';
 import { RouteCorridor, RoutePath, Variant } from '@/types';
+import { Filter } from 'mongodb';
 import { generateId } from './helpers';
+import { routesRepo, variantsRepo } from '@/lib/db/collections';
 
-const dataPath = path.join(process.cwd(), 'data', 'routes.json');
-const variantsPath = path.join(process.cwd(), 'data', 'variants.json');
-
-interface RoutesData {
-  routes: RouteCorridor[];
-}
-
-interface VariantsData {
-  variants: Variant[];
-}
-
-async function readRoutesFile(): Promise<RoutesData> {
-  const data = await fs.readFile(dataPath, 'utf-8');
-  return JSON.parse(data);
-}
-
-async function writeRoutesFile(data: RoutesData): Promise<void> {
-  await fs.writeFile(dataPath, JSON.stringify(data, null, 2), 'utf-8');
-}
-
-async function readVariantsFile(): Promise<VariantsData> {
-  const data = await fs.readFile(variantsPath, 'utf-8');
-  return JSON.parse(data);
-}
-
-async function writeVariantsFile(data: VariantsData): Promise<void> {
-  await fs.writeFile(variantsPath, JSON.stringify(data, null, 2), 'utf-8');
+// Filter matching any variant that references the given route.
+function refsRoute(routeId: string): Filter<Variant> {
+  return { 'routeRefs.routeId': routeId } as Filter<Variant>;
 }
 
 // Basic CRUD operations
 
 export async function getRoutes(): Promise<RouteCorridor[]> {
-  const parsed = await readRoutesFile();
+  const routes = await routesRepo.findAll();
   // Always sort routes by name
-  return parsed.routes.sort((a, b) => a.name.localeCompare(b.name));
+  return routes.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export async function getRoute(id: string): Promise<RouteCorridor | undefined> {
-  const routes = await getRoutes();
-  return routes.find((r) => r.id === id);
+  return routesRepo.findById(id);
 }
 
 export async function createRoute(
   data: Omit<RouteCorridor, 'id' | 'createdAt' | 'updatedAt'>
 ): Promise<RouteCorridor> {
-  const file = await readRoutesFile();
   const now = new Date().toISOString();
 
   // Generate IDs for paths if not provided
@@ -65,38 +39,28 @@ export async function createRoute(
     updatedAt: now,
   };
 
-  file.routes.push(route);
-  await writeRoutesFile(file);
-  return route;
+  return routesRepo.insertOne(route);
 }
 
 export async function updateRoute(
   id: string,
   updates: Partial<Omit<RouteCorridor, 'id' | 'createdAt'>>
 ): Promise<RouteCorridor> {
-  const file = await readRoutesFile();
-  const index = file.routes.findIndex((r) => r.id === id);
-
-  if (index === -1) {
-    throw new Error(`Route with id ${id} not found`);
-  }
-
   // Generate IDs for new paths
-  if (updates.paths) {
-    updates.paths = updates.paths.map((p) => ({
+  const normalized: Partial<RouteCorridor> = { ...updates };
+  if (normalized.paths) {
+    normalized.paths = normalized.paths.map((p) => ({
       ...p,
       id: p.id || generateId(),
     }));
   }
+  normalized.updatedAt = new Date().toISOString();
 
-  file.routes[index] = {
-    ...file.routes[index],
-    ...updates,
-    updatedAt: new Date().toISOString(),
-  };
-
-  await writeRoutesFile(file);
-  return file.routes[index];
+  const updated = await routesRepo.updateById(id, normalized);
+  if (!updated) {
+    throw new Error(`Route with id ${id} not found`);
+  }
+  return updated;
 }
 
 export async function deleteRoute(id: string): Promise<void> {
@@ -106,26 +70,19 @@ export async function deleteRoute(id: string): Promise<void> {
     throw new Error('Cannot delete route: it is referenced by one or more variants');
   }
 
-  const file = await readRoutesFile();
-  const index = file.routes.findIndex((r) => r.id === id);
-
-  if (index === -1) {
+  const deleted = await routesRepo.deleteById(id);
+  if (!deleted) {
     throw new Error(`Route with id ${id} not found`);
   }
-
-  file.routes.splice(index, 1);
-  await writeRoutesFile(file);
 }
 
 // Query operations
 
 export async function getRoutesByStation(stationId: string): Promise<RouteCorridor[]> {
-  const routes = await getRoutes();
-  return routes.filter((route) =>
-    route.paths.some((path) =>
-      path.stops.some((stop) => stop.stationId === stationId)
-    )
-  );
+  const routes = await routesRepo.find({
+    'paths.stops.stationId': stationId,
+  } as Filter<RouteCorridor>);
+  return routes.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export async function getRoutePath(
@@ -140,77 +97,37 @@ export async function getRoutePath(
 // Reference checking
 
 export async function isRouteReferenced(routeId: string): Promise<boolean> {
-  const variantsData = await readVariantsFile();
-  return variantsData.variants.some((v) =>
-    v.routeRefs?.some((ref) => ref.routeId === routeId)
-  );
+  const count = await variantsRepo.count(refsRoute(routeId));
+  return count > 0;
 }
 
 export async function getVariantsReferencingRoute(routeId: string): Promise<Variant[]> {
-  const variantsData = await readVariantsFile();
-  return variantsData.variants.filter((v) =>
-    v.routeRefs?.some((ref) => ref.routeId === routeId)
-  );
+  return variantsRepo.find(refsRoute(routeId));
 }
 
 // Sync operations
 
 export async function flagVariantsOutOfSync(routeId: string): Promise<number> {
-  const variantsData = await readVariantsFile();
-  let flaggedCount = 0;
-
-  for (const variant of variantsData.variants) {
-    if (variant.routeRefs?.some((ref) => ref.routeId === routeId)) {
-      variant.outOfSync = true;
-      flaggedCount++;
-    }
-  }
-
-  if (flaggedCount > 0) {
-    await writeVariantsFile(variantsData);
-  }
-
-  return flaggedCount;
+  return variantsRepo.updateMany(refsRoute(routeId), { outOfSync: true });
 }
 
 export async function clearVariantOutOfSync(variantId: string): Promise<void> {
-  const variantsData = await readVariantsFile();
-  const variant = variantsData.variants.find((v) => v.id === variantId);
-
-  if (variant) {
-    variant.outOfSync = false;
-    await writeVariantsFile(variantsData);
-  }
+  await variantsRepo.updateById(variantId, { outOfSync: false });
 }
 
 export async function getOutOfSyncVariants(): Promise<Variant[]> {
-  const variantsData = await readVariantsFile();
-  return variantsData.variants.filter((v) => v.outOfSync === true);
+  return variantsRepo.find({ outOfSync: true } as Filter<Variant>);
 }
 
 export async function clearAllOutOfSync(): Promise<number> {
-  const variantsData = await readVariantsFile();
-  let clearedCount = 0;
-
-  for (const variant of variantsData.variants) {
-    if (variant.outOfSync) {
-      variant.outOfSync = false;
-      clearedCount++;
-    }
-  }
-
-  if (clearedCount > 0) {
-    await writeVariantsFile(variantsData);
-  }
-
-  return clearedCount;
+  return variantsRepo.updateMany({ outOfSync: true } as Filter<Variant>, { outOfSync: false });
 }
 
 // Path lock checking (structural changes)
 
 export async function isPathLocked(routeId: string, pathId: string): Promise<boolean> {
-  const variantsData = await readVariantsFile();
-  return variantsData.variants.some((v) =>
-    v.routeRefs?.some((ref) => ref.routeId === routeId && ref.pathId === pathId)
-  );
+  const count = await variantsRepo.count({
+    routeRefs: { $elemMatch: { routeId, pathId } },
+  } as Filter<Variant>);
+  return count > 0;
 }
